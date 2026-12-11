@@ -1686,11 +1686,11 @@ async fn refresh_codex_catalog(
     ) {
         return None;
     }
-    // An ETag from a listing under another client_version would let the
-    // backend answer 304 for a different model set.
+    // A stale client version or transformed schema cannot be revalidated:
+    // 304 would keep the wrong model set or discarded capability fields.
     let existing_etag = existing
         .as_ref()
-        .filter(|cache| super::catalog_refresh::codex_cache_matches_version(cache, &client_version))
+        .filter(|cache| super::catalog_refresh::codex_cache_can_revalidate(cache, &client_version))
         .and_then(|cache| cache.etag.clone());
     match yach_backend::model_discovery::fetch_chatgpt_catalog_document(
         &auth_file,
@@ -1701,6 +1701,9 @@ async fn refresh_codex_catalog(
     .await
     {
         Ok(yach_backend::model_discovery::CodexCatalogDocument::NotModified) => {
+            if existing_etag.is_none() {
+                return Some(false);
+            }
             if let Some(existing) = existing {
                 let (now_date, checked_at) = super::catalog_refresh::catalog_date_now();
                 super::catalog_refresh::persist_codex_cache(

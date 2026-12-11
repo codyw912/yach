@@ -12,6 +12,7 @@ pub const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
 pub const DEFAULT_OUTPUT_BUDGET: u64 = 32_000;
 pub const TOOL_CALL_CAPABILITY_SCHEMA_VERSION: u8 = 1;
 pub const RESPONSES_COMPACT_CAPABILITY_SCHEMA_VERSION: u8 = 1;
+pub const CODEX_RUNTIME_CAPABILITY_SCHEMA_VERSION: u8 = 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CatalogSource {
@@ -61,6 +62,14 @@ pub struct CostRates {
     pub cache_write: Option<f64>,
 }
 
+/// Preserve unknown effort names so a newer upstream catalog remains readable.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct CodexReasoningLevel {
+    pub effort: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct CatalogEntry {
     pub context_window: Option<u64>,
@@ -73,6 +82,15 @@ pub struct CatalogEntry {
     pub tool_call: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub responses_compact: Option<bool>,
+    // These are upstream declarations, not proof that the harness implements them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_responses_lite: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported_reasoning_levels: Option<Vec<CodexReasoningLevel>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -93,6 +111,8 @@ pub struct Catalog {
     #[serde(default)]
     responses_compact_capability_schema_version: u8,
     #[serde(default)]
+    codex_runtime_capability_schema_version: u8,
+    #[serde(default)]
     providers: BTreeMap<String, ProviderEntry>,
 }
 
@@ -104,6 +124,7 @@ impl Catalog {
             tool_call_capability_schema_version: TOOL_CALL_CAPABILITY_SCHEMA_VERSION,
             responses_compact_capability_schema_version:
                 RESPONSES_COMPACT_CAPABILITY_SCHEMA_VERSION,
+            codex_runtime_capability_schema_version: CODEX_RUNTIME_CAPABILITY_SCHEMA_VERSION,
             providers: BTreeMap::new(),
         }
     }
@@ -208,6 +229,13 @@ impl Catalog {
     pub fn has_current_capability_schemas(&self) -> bool {
         self.has_current_tool_call_capability_schema()
             && self.has_current_responses_compact_capability_schema()
+    }
+
+    /// Codex caches need a separate marker: their old transformed JSON lost
+    /// runtime capability fields even when the upstream ETag was unchanged.
+    #[must_use]
+    pub fn has_current_codex_runtime_capability_schema(&self) -> bool {
+        self.codex_runtime_capability_schema_version == CODEX_RUNTIME_CAPABILITY_SCHEMA_VERSION
     }
 
     /// The provider's error-dialect id, when the data carries one.
@@ -593,6 +621,43 @@ pub fn resolve(
             })
     });
 
+    // Codex wire metadata must not be borrowed by generic aggregators.
+    // Resolve each field independently so old caches fall back to baked data
+    // and explicit false in a newer layer remains a real declaration.
+    let mut codex_layers = layers.iter().filter(|_| provider == CODEX_CATALOG_PROVIDER);
+    let tool_mode = codex_layers.clone().find_map(|(entry, source)| {
+        entry
+            .and_then(|e| e.tool_mode.clone())
+            .map(|value| Sourced {
+                value,
+                source: source.clone(),
+            })
+    });
+    let use_responses_lite = codex_layers.clone().find_map(|(entry, source)| {
+        entry
+            .and_then(|e| e.use_responses_lite)
+            .map(|value| Sourced {
+                value,
+                source: source.clone(),
+            })
+    });
+    let default_reasoning_level = codex_layers.clone().find_map(|(entry, source)| {
+        entry
+            .and_then(|e| e.default_reasoning_level.clone())
+            .map(|value| Sourced {
+                value,
+                source: source.clone(),
+            })
+    });
+    let supported_reasoning_levels = codex_layers.find_map(|(entry, source)| {
+        entry
+            .and_then(|e| e.supported_reasoning_levels.clone())
+            .map(|value| Sourced {
+                value,
+                source: source.clone(),
+            })
+    });
+
     ModelProfile {
         context_window,
         output_ceiling,
@@ -600,6 +665,10 @@ pub fn resolve(
         display_name,
         cost,
         responses_compact,
+        tool_mode,
+        use_responses_lite,
+        default_reasoning_level,
+        supported_reasoning_levels,
     }
 }
 
@@ -611,6 +680,10 @@ pub struct ModelProfile {
     pub display_name: Sourced<String>,
     pub cost: Option<Sourced<CostRates>>,
     pub responses_compact: Option<Sourced<bool>>,
+    pub tool_mode: Option<Sourced<String>>,
+    pub use_responses_lite: Option<Sourced<bool>>,
+    pub default_reasoning_level: Option<Sourced<String>>,
+    pub supported_reasoning_levels: Option<Sourced<Vec<CodexReasoningLevel>>>,
 }
 
 fn clamp_context_window_to_max(
@@ -883,6 +956,10 @@ struct CodexCatalogModel {
     supported_in_api: Option<bool>,
     context_window: Option<u64>,
     max_context_window: Option<u64>,
+    tool_mode: Option<String>,
+    use_responses_lite: Option<bool>,
+    default_reasoning_level: Option<String>,
+    supported_reasoning_levels: Option<Vec<CodexReasoningLevel>>,
 }
 
 /// Transforms a Codex `ModelsResponse` / bundled `models.json` into the
@@ -915,6 +992,10 @@ pub fn transform_codex_models(
                     String::from(display_name),
                 ))),
                 "tool_call": true,
+                "tool_mode": model.tool_mode,
+                "use_responses_lite": model.use_responses_lite,
+                "default_reasoning_level": model.default_reasoning_level,
+                "supported_reasoning_levels": model.supported_reasoning_levels,
             }),
         );
     }
@@ -923,6 +1004,7 @@ pub fn transform_codex_models(
         "source": "codex models.json",
         "tool_call_capability_schema_version": TOOL_CALL_CAPABILITY_SCHEMA_VERSION,
         "responses_compact_capability_schema_version": RESPONSES_COMPACT_CAPABILITY_SCHEMA_VERSION,
+        "codex_runtime_capability_schema_version": CODEX_RUNTIME_CAPABILITY_SCHEMA_VERSION,
         "providers": {
             CODEX_CATALOG_PROVIDER: { "models": models }
         },
@@ -988,6 +1070,7 @@ mod tests {
                 output_tokens_param: None,
                 tool_call: None,
                 responses_compact: None,
+                ..CatalogEntry::default()
             },
         );
         let profile = resolve(
@@ -2089,21 +2172,25 @@ mod tests {
     #[test]
     fn baked_catalog_includes_codex_bundle_under_openai_codex() {
         let catalog = baked_catalog();
-        for slug in [
-            "gpt-6.1-sol",
-            "gpt-6-astra",
-            "gpt-6-sol",
-            "gpt-6-luna",
-            "gpt-5.6-sol",
-            "gpt-5.6-terra",
-            "gpt-5.6-luna",
-            "gpt-5.5",
+        for (slug, context, max_context) in [
+            ("gpt-6.2-sol", 500_000, 872_000),
+            ("gpt-6.2-astra", 272_000, 872_000),
+            ("gpt-6.1-sol", 500_000, 872_000),
+            ("gpt-6.1-terra", 500_000, 872_000),
+            ("gpt-6-astra", 272_000, 872_000),
+            ("gpt-6-sol", 272_000, 872_000),
+            ("gpt-6-luna", 272_000, 872_000),
+            ("gpt-5.6-sol", 272_000, 872_000),
+            ("gpt-5.6-terra", 272_000, 872_000),
+            ("gpt-5.6-luna", 272_000, 872_000),
+            ("gpt-5.5", 272_000, 272_000),
         ] {
             let Some(entry) = catalog.entry("openai-codex", slug) else {
                 unreachable!("baked catalog must include {slug}");
             };
-            assert_eq!(entry.context_window, Some(272_000));
-            assert_eq!(entry.tool_call, Some(true));
+            assert_eq!(entry.context_window, Some(context), "{slug}");
+            assert_eq!(entry.max_context_window, Some(max_context), "{slug}");
+            assert_eq!(entry.tool_call, Some(true), "{slug}");
         }
         assert!(catalog.entry("openai-codex", "gpt-5.2").is_none());
         assert!(
@@ -2112,6 +2199,141 @@ mod tests {
                 .is_none()
         );
         assert!(catalog.entry("openai-codex", "codex-auto-review").is_none());
+    }
+
+    #[test]
+    fn gpt62_baked_runtime_metadata_and_context_resolve() {
+        let catalog = baked_catalog();
+        for (slug, context) in [("gpt-6.2-sol", 500_000), ("gpt-6.2-astra", 272_000)] {
+            let profile = resolve(
+                "openai-codex",
+                slug,
+                &catalog,
+                None,
+                None,
+                None,
+                &EnvOverrides::default(),
+            );
+            assert_eq!(profile.context_window.value, context);
+            assert_eq!(
+                profile.tool_mode.as_ref().map(|v| v.value.as_str()),
+                Some("code_mode_only")
+            );
+            assert_eq!(profile.use_responses_lite.map(|v| v.value), Some(true));
+            assert_eq!(
+                profile.default_reasoning_level.as_ref().map(|v| v.value.as_str()),
+                Some("low")
+            );
+            let Some(levels) = profile.supported_reasoning_levels else {
+                unreachable!("GPT-6.2 must declare its reasoning levels");
+            };
+            assert_eq!(
+                levels
+                    .value
+                    .iter()
+                    .map(|level| level.effort.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["low", "medium", "high", "xhigh", "max", "ultra"],
+            );
+            let overridden = resolve(
+                "openai-codex",
+                slug,
+                &catalog,
+                None,
+                None,
+                None,
+                &EnvOverrides {
+                    context_window: Some(1_000_000),
+                    ..EnvOverrides::default()
+                },
+            );
+            assert_eq!(overridden.context_window.value, 872_000);
+        }
+    }
+
+    #[test]
+    fn codex_runtime_metadata_survives_serialization_and_layering() {
+        let raw = r#"{"models":[{
+            "slug":"fixture", "visibility":"list", "supported_in_api":true,
+            "tool_mode":"code_mode_only", "use_responses_lite":true,
+            "default_reasoning_level":"low",
+            "supported_reasoning_levels":[{"effort":"low"},{"effort":"future"}]
+        }, {"slug":"legacy", "visibility":"list"}]}"#;
+        let Ok(transformed) = transform_codex_models(raw, "2026-12-07") else {
+            unreachable!("valid upstream catalog");
+        };
+        let Ok(catalog) = Catalog::from_json_str(&transformed.to_string()) else {
+            unreachable!("valid transformed catalog");
+        };
+        let Ok(serialized) = serde_json::to_string(&catalog) else {
+            unreachable!("catalog serializes");
+        };
+        let Ok(baked) = Catalog::from_json_str(&serialized) else {
+            unreachable!("catalog round trips");
+        };
+        assert!(baked.has_current_codex_runtime_capability_schema());
+        let Some(legacy) = baked.entry("openai-codex", "legacy") else {
+            unreachable!("legacy model must remain listed");
+        };
+        assert_eq!(legacy.use_responses_lite, None);
+        assert!(legacy.supported_reasoning_levels.is_none());
+
+        let mut fetched = Catalog::empty("2026-12-08");
+        fetched.insert(
+            "openai-codex",
+            "fixture",
+            CatalogEntry {
+                use_responses_lite: Some(false),
+                ..CatalogEntry::default()
+            },
+        );
+        let profile = resolve(
+            "openai-codex",
+            "fixture",
+            &baked,
+            Some((&fetched, "2026-12-08")),
+            None,
+            None,
+            &EnvOverrides::default(),
+        );
+        assert_eq!(
+            profile.use_responses_lite,
+            Some(Sourced {
+                value: false,
+                source: CatalogSource::Fetched {
+                    retrieved: String::from("2026-12-08"),
+                },
+            })
+        );
+        assert_eq!(
+            profile.tool_mode.as_ref().map(|v| v.value.as_str()),
+            Some("code_mode_only")
+        );
+        assert_eq!(
+            profile.default_reasoning_level.as_ref().map(|v| v.value.as_str()),
+            Some("low")
+        );
+        let Some(levels) = profile.supported_reasoning_levels else {
+            unreachable!("missing field in fetched catalog falls back to baked");
+        };
+        assert_eq!(
+            levels.value.get(1).map(|level| level.effort.as_str()),
+            Some("future")
+        );
+        assert!(matches!(levels.source, CatalogSource::Baked { .. }));
+
+        let compatible = resolve(
+            "openai-compatible",
+            "fixture",
+            &baked,
+            None,
+            None,
+            None,
+            &EnvOverrides::default(),
+        );
+        assert!(compatible.tool_mode.is_none());
+        assert!(compatible.use_responses_lite.is_none());
+        assert!(compatible.supported_reasoning_levels.is_none());
     }
 
     #[test]
