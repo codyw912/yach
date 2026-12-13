@@ -2221,7 +2221,10 @@ mod tests {
             );
             assert_eq!(profile.use_responses_lite.map(|v| v.value), Some(true));
             assert_eq!(
-                profile.default_reasoning_level.as_ref().map(|v| v.value.as_str()),
+                profile
+                    .default_reasoning_level
+                    .as_ref()
+                    .map(|v| v.value.as_str()),
                 Some("low")
             );
             let Some(levels) = profile.supported_reasoning_levels else {
@@ -2310,7 +2313,10 @@ mod tests {
             Some("code_mode_only")
         );
         assert_eq!(
-            profile.default_reasoning_level.as_ref().map(|v| v.value.as_str()),
+            profile
+                .default_reasoning_level
+                .as_ref()
+                .map(|v| v.value.as_str()),
             Some("low")
         );
         let Some(levels) = profile.supported_reasoning_levels else {
