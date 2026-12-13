@@ -2208,7 +2208,7 @@ mod tests {
             let profile = resolve(
                 "openai-codex",
                 slug,
-                &catalog,
+                catalog,
                 None,
                 None,
                 None,
@@ -2241,7 +2241,7 @@ mod tests {
             let overridden = resolve(
                 "openai-codex",
                 slug,
-                &catalog,
+                catalog,
                 None,
                 None,
                 None,
