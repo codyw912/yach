@@ -811,6 +811,54 @@ data: [DONE]"#;
     }
 
     #[test]
+    fn gpt62_standard_responses_wire_characterization() {
+        let client = crate::providers::chatgpt::Client::builder()
+            .oauth()
+            .build()
+            .expect("client");
+        for slug in ["gpt-6.2-sol", "gpt-6.2-astra"] {
+            let model = ResponsesCompletionModel::new(client.clone(), slug);
+            for effort in ["low", "medium", "high", "xhigh", "max"] {
+                let request = model
+                    .create_request(completion::CompletionRequest {
+                        model: None,
+                        preamble: Some("Respond tersely.".to_string()),
+                        chat_history: OneOrMany::one(completion::Message::user("Read the fixture.")),
+                        documents: Vec::new(),
+                        tools: vec![completion::ToolDefinition {
+                            name: "read_text_file".to_string(),
+                            description: "Read a file.".to_string(),
+                            parameters: serde_json::json!({
+                                "type": "object",
+                                "properties": {"path": {"type": "string"}},
+                                "required": ["path"]
+                            }),
+                        }],
+                        temperature: None,
+                        max_tokens: Some(1024),
+                        tool_choice: None,
+                        additional_params: Some(serde_json::json!({
+                            "reasoning": {"effort": effort}
+                        })),
+                        output_schema: None,
+                        record_telemetry_content: false,
+                    })
+                    .expect("standard Responses request");
+                let wire = serde_json::to_value(request).expect("serialize request");
+                assert_eq!(wire["model"], slug);
+                assert_eq!(wire["reasoning"]["effort"], effort);
+                assert_eq!(wire["tools"][0]["type"], "function");
+                assert_eq!(wire["tools"][0]["name"], "read_text_file");
+                assert_eq!(wire["store"], false);
+                assert_eq!(wire["stream"], true);
+                assert!(wire.get("max_output_tokens").is_none());
+                assert!(!wire["input"].as_array().expect("input array").iter()
+                    .any(|item| item["type"] == "additional_tools"));
+            }
+        }
+    }
+
+    #[test]
     fn test_create_request_drops_temperature() {
         let client = crate::providers::chatgpt::Client::builder()
             .oauth()

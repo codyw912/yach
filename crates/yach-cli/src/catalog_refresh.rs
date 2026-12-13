@@ -92,9 +92,18 @@ pub fn codex_cache_matches_version(cache: &CachedCatalog, client_version: &str) 
     cache.client_version.as_deref() == Some(client_version)
 }
 
+/// A matching client version alone is not enough: old transformed caches
+/// have already discarded model capability fields. Force a complete fetch
+/// rather than allowing a 304 to preserve the lossy representation.
+#[must_use]
+pub fn codex_cache_can_revalidate(cache: &CachedCatalog, client_version: &str) -> bool {
+    codex_cache_matches_version(cache, client_version)
+        && cache.catalog.has_current_codex_runtime_capability_schema()
+        && cache.has_current_capability_schemas()
+}
+
 /// [`refresh_due`] for the Codex catalog: also due immediately when the
-/// cache was listed under a different `client_version`, and always due when
-/// the refresh is forced.
+/// cache schema or `client_version` changed, and always due when forced.
 #[must_use]
 pub fn codex_refresh_due(
     existing: Option<&CachedCatalog>,
@@ -103,7 +112,7 @@ pub fn codex_refresh_due(
     mode: RefreshMode,
 ) -> bool {
     mode == RefreshMode::Forced
-        || existing.is_some_and(|cache| !codex_cache_matches_version(cache, client_version))
+        || existing.is_some_and(|cache| !codex_cache_can_revalidate(cache, client_version))
         || refresh_due(existing, now_unix_ms)
 }
 
@@ -1095,6 +1104,32 @@ mod tests {
             1_000 + REMOTE_CATALOG_REFRESH_INTERVAL_MS
         ));
         assert!(due(None, 1_000));
+    }
+
+    #[test]
+    fn legacy_codex_cache_cannot_revalidate_even_with_matching_client_version() {
+        let mut cache = cached_fixture_with_checked_at(Some(1_000));
+        cache.client_version = Some(String::from("0.174.0"));
+        let Ok(mut wire) = serde_json::to_value(&cache.catalog) else {
+            unreachable!("fixture catalog serializes");
+        };
+        let Some(object) = wire.as_object_mut() else {
+            unreachable!("catalog must be an object");
+        };
+        object.remove("codex_runtime_capability_schema_version");
+        let Ok(legacy) = Catalog::from_json_str(&wire.to_string()) else {
+            unreachable!("legacy catalog must remain readable");
+        };
+        assert!(codex_cache_can_revalidate(&cache, "0.174.0"));
+        cache.catalog = legacy;
+        assert!(codex_cache_matches_version(&cache, "0.174.0"));
+        assert!(!codex_cache_can_revalidate(&cache, "0.174.0"));
+        assert!(codex_refresh_due(
+            Some(&cache),
+            "0.174.0",
+            1_001,
+            RefreshMode::Normal,
+        ));
     }
 
     #[test]

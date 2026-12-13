@@ -1415,6 +1415,10 @@ mod tests {
             },
             cost,
             responses_compact: None,
+            tool_mode: None,
+            use_responses_lite: None,
+            default_reasoning_level: None,
+            supported_reasoning_levels: None,
         }
     }
 
